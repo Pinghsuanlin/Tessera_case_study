@@ -1,4 +1,4 @@
-# Tessera certified NRR (Make take-home)
+# Tessera certified NRR
 
 The write-up is in `Tessera_NRR_submission.pdf`. This repo holds the dbt code behind section 3.
 
