@@ -11,7 +11,7 @@ Each model answers one question, so when a number looks wrong you can see which 
 | `nrr_quarterly` | Mart · table | closed quarter-end | The board number, with its bridge and disclosures |
 | `nrr` metric | Semantic layer | — | What the assistant is allowed to answer. Must equal `nrr_quarterly.nrr` (test) |
 
-Inside `fct_nrr_customer`, the `month_end` step reads the snapshot as at each close date and adds the motions into one total per customer, so a motion switch isn't counted as churn and a customer paying for both motions isn't counted twice.
+Inside `fct_nrr_customer`, the `month_end` step reads the snapshot as at each close date (`macros/as_at_close.sql`; months closed before the snapshot started use its first run and are flagged `is_pre_snapshot`) and adds the motions into one total per customer, so a motion switch isn't counted as churn and a customer paying for both motions isn't counted twice.
 
 ## Tests
 
@@ -19,7 +19,7 @@ Inside `fct_nrr_customer`, the `month_end` step reads the snapshot as at each cl
 |---|---|---|
 | `mrr_monthly` (source) | unique (customer, month, motion); motion in (self_service, enterprise); MRR ≥ 0 | error |
 | snapshot vs source | closed months unchanged since close (`assert_closed_months_unchanged`) | warn |
-| `fct_nrr_customer` | unique (quarter, customer); base > 0; movement type in accepted values; flags not null; unit test on C-1 to C-7 | error |
+| `fct_nrr_customer` | unique (quarter, customer); base > 0; movement type in accepted values; flags not null; unit tests on C-1 to C-7 and on months closed before the snapshot started | error |
 | `fct_nrr_customer` vs snapshot | cohort base MRR = all positive MRR at the base date (`assert_cohort_total_matches_snapshot`) | error |
 | snapshot vs Finance | MRR × 12 within 0.5% of Finance's reported ARR (`assert_arr_reconciles_to_finance`) | warn |
 | `nrr_quarterly` | bridge reconciles; GRR ≤ NRR; NRR within 70–140% (warn); certified value unchanged (`assert_certified_nrr_unchanged`) | error |

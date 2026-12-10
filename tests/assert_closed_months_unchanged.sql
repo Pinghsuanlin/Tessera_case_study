@@ -7,8 +7,7 @@ with at_close as (
     from {{ ref('snp_mrr_monthly') }} as s
     inner join {{ ref('month_close_calendar') }} as c on c.month_end = s.month_end
     where c.closed_at is not null
-      and c.closed_at >= s.dbt_valid_from
-      and c.closed_at <  coalesce(s.dbt_valid_to, '9999-12-31'::timestamp)
+      and {{ as_at_close('s', 'c') }}
     group by 1, 2
 ),
 today as (

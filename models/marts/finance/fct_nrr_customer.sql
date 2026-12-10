@@ -12,18 +12,19 @@ with periods as (   -- closed calendar quarter-ends and their base month 12 mont
 ),
 
 month_end as (      -- one row per customer per closed month, figures as at close
+                    -- (day-1 state for months closed before the snapshot started: macros/as_at_close.sql)
     select
         s.customer_id,
         s.month_end,
+        min(c.closed_at)                                                 as closed_at,
         sum(s.mrr_usd)                                                   as mrr,   -- one total per customer
-        listagg(distinct iff(s.mrr_usd > 0, s.motion, null), ',')
-            within group (order by iff(s.mrr_usd > 0, s.motion, null))   as motions
+        nullif(listagg(distinct iff(s.mrr_usd > 0, s.motion, null), ',')
+            within group (order by iff(s.mrr_usd > 0, s.motion, null)), '')  as motions   -- '' (no paid motion, e.g. free plan) -> null
     from {{ ref('snp_mrr_monthly') }} as s
     inner join {{ ref('month_close_calendar') }} as c
         on c.month_end = s.month_end
     where c.closed_at is not null
-      and c.closed_at >= s.dbt_valid_from
-      and c.closed_at <  coalesce(s.dbt_valid_to, '9999-12-31'::timestamp)
+      and {{ as_at_close('s', 'c') }}
     group by 1, 2
 ),
 
@@ -33,7 +34,9 @@ base as (           -- cohort: paying at the base date. New and returning custom
         p.base_month_end,
         m.customer_id,
         m.mrr      as base_mrr,
-        m.motions  as base_motions
+        m.motions  as base_motions,
+        -- base month closed before the snapshot started: read from the day-1 state, not as at close
+        m.closed_at::timestamp < (select min(dbt_valid_from) from {{ ref('snp_mrr_monthly') }})  as is_pre_snapshot
     from periods as p
     inner join month_end as m
         on m.month_end = p.base_month_end
@@ -70,6 +73,7 @@ select
     end                                                         as movement_type,
     has_row_at_end and end_mrr = 0                              as is_free_only,       -- C-6: logo kept
     is_renewal_pending,
+    is_pre_snapshot,
     base_motions <> coalesce(end_motions, base_motions)        as has_motion_change,  -- C-3
     -- Decision D1 (CFO). Default 'zero': an expired contract counts as $0 until it signs.
     case

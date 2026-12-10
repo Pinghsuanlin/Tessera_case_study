@@ -11,10 +11,9 @@
 -- hard_deletes = 'invalidate': if the nightly rebuild drops a row, the old version is closed, not lost.
 -- Runs nightly, right after the mrr_monthly job.
 --
--- History only starts at the first run. Before that first run, take a one-off clone of
--- mrr_monthly (Snowflake: create table ... clone) and load it as the initial version,
--- with dbt_valid_from = the clone date. Months closed before that date can't be recovered
--- as they were reported; they are flagged when compared with past board packs.
+-- History only starts at the first run. Months closed before that can't be recovered as they
+-- were reported: models read them from the first run (the day-1 state) and flag them is_pre_snapshot
+-- (macros/as_at_close.sql). The day-1 Snowflake clone of mrr_monthly is kept as a backup.
 select
     customer_id,
     month_end,

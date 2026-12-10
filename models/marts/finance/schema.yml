@@ -63,6 +63,9 @@ models:
       - name: is_free_only
         description: "Still has a row at the end, but only on the free plan ($0). Logo kept, revenue lost."
         data_tests: [not_null]
+      - name: is_pre_snapshot
+        description: "Base month closed before the snapshot started, so it is read from the day-1 state, not as at close. Disclosed next to the number."
+        data_tests: [not_null]
 
   - name: nrr_quarterly
     description: "Certified NRR at closed quarter-ends, with bridge and disclosures. Owner: CFO. Steward: Analytics Engineering."
@@ -104,12 +107,33 @@ unit_tests:
           - {customer_id: C-4, as_of_date: 2026-09-30}
     expect:
       rows:   # C-7 absent = reactivation, not in the cohort
-        - {customer_id: C-1, movement_type: expansion, has_motion_change: false, is_renewal_pending: false, is_free_only: false, nrr_end_mrr_usd: 500}
-        - {customer_id: C-2, movement_type: churn,     has_motion_change: false, is_renewal_pending: false, is_free_only: false, nrr_end_mrr_usd: 0}
-        - {customer_id: C-3, movement_type: expansion, has_motion_change: true,  is_renewal_pending: false, is_free_only: false, nrr_end_mrr_usd: 2400}
-        - {customer_id: C-4, movement_type: churn,     has_motion_change: false, is_renewal_pending: true,  is_free_only: false, nrr_end_mrr_usd: 0}
-        - {customer_id: C-5, movement_type: expansion, has_motion_change: false, is_renewal_pending: false, is_free_only: false, nrr_end_mrr_usd: 12500}
-        - {customer_id: C-6, movement_type: churn,     has_motion_change: false, is_renewal_pending: false, is_free_only: true,  nrr_end_mrr_usd: 0}
+        - {customer_id: C-1, movement_type: expansion, has_motion_change: false, is_renewal_pending: false, is_free_only: false, is_pre_snapshot: false, nrr_end_mrr_usd: 500}
+        - {customer_id: C-2, movement_type: churn,     has_motion_change: false, is_renewal_pending: false, is_free_only: false, is_pre_snapshot: false, nrr_end_mrr_usd: 0}
+        - {customer_id: C-3, movement_type: expansion, has_motion_change: true,  is_renewal_pending: false, is_free_only: false, is_pre_snapshot: false, nrr_end_mrr_usd: 2400}
+        - {customer_id: C-4, movement_type: churn,     has_motion_change: false, is_renewal_pending: true,  is_free_only: false, is_pre_snapshot: false, nrr_end_mrr_usd: 0}
+        - {customer_id: C-5, movement_type: expansion, has_motion_change: false, is_renewal_pending: false, is_free_only: false, is_pre_snapshot: false, nrr_end_mrr_usd: 12500}
+        - {customer_id: C-6, movement_type: churn,     has_motion_change: false, is_renewal_pending: false, is_free_only: true,  is_pre_snapshot: false, nrr_end_mrr_usd: 0}
+
+  - name: nrr_reads_day1_state_for_months_closed_before_snapshot
+    description: "First real run: every version starts after both closes. Months closed before the snapshot must still be read (from the day-1 state) and flagged, not dropped."
+    model: fct_nrr_customer
+    given:
+      - input: ref('month_close_calendar')
+        rows:
+          - {month_end: 2025-09-30, closed_at: 2025-10-07}
+          - {month_end: 2026-09-30, closed_at: 2026-10-07}
+      - input: ref('snp_mrr_monthly')
+        rows:   # snapshot first ran on 10 Dec 2026, after both closes
+          - {customer_id: C-1, month_end: 2025-09-30, motion: self_service, mrr_usd: 300, dbt_valid_from: 2026-12-10, dbt_valid_to: null}
+          - {customer_id: C-1, month_end: 2026-09-30, motion: self_service, mrr_usd: 500, dbt_valid_from: 2026-12-10, dbt_valid_to: null}
+          - {customer_id: C-2, month_end: 2025-09-30, motion: self_service, mrr_usd: 200, dbt_valid_from: 2026-12-10, dbt_valid_to: null}
+      - input: ref('int_enterprise_renewals_open')
+        rows:   # no open renewals for these customers
+          - {customer_id: C-9, as_of_date: 2026-09-30}
+    expect:
+      rows:
+        - {customer_id: C-1, movement_type: expansion, nrr_end_mrr_usd: 500, is_pre_snapshot: true}
+        - {customer_id: C-2, movement_type: churn,     nrr_end_mrr_usd: 0,   is_pre_snapshot: true}
 
 semantic_models:
   - name: nrr_cohort

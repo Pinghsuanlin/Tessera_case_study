@@ -4,8 +4,7 @@ with snapshot_total as (
     select s.month_end, sum(s.mrr_usd) as total_mrr
     from {{ ref('snp_mrr_monthly') }} as s
     inner join {{ ref('month_close_calendar') }} as c on c.month_end = s.month_end
-    where c.closed_at >= s.dbt_valid_from
-      and c.closed_at <  coalesce(s.dbt_valid_to, '9999-12-31'::timestamp)
+    where {{ as_at_close('s', 'c') }}
       and s.mrr_usd > 0
     group by 1
 )

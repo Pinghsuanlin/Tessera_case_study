@@ -6,8 +6,7 @@ with at_close as (
     select s.month_end, sum(s.mrr_usd) as mrr
     from {{ ref('snp_mrr_monthly') }} as s
     inner join {{ ref('month_close_calendar') }} as c on c.month_end = s.month_end
-    where c.closed_at >= s.dbt_valid_from
-      and c.closed_at <  coalesce(s.dbt_valid_to, '9999-12-31'::timestamp)
+    where {{ as_at_close('s', 'c') }}
     group by 1
 )
 select a.month_end, a.mrr * 12 as arr_usd, r.reported_arr_usd
