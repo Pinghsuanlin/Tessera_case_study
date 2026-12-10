@@ -1,0 +1,22 @@
+name: tessera_metrics
+version: '1.0'
+profile: tessera
+vars:
+  nrr_definition_version: '1.0'
+  pending_renewal_treatment: 'zero'        # D1, CFO decision: 'zero' | 'prior_mrr'
+  renewal_grace_days: 90                   # D1, RevOps definition
+  open_renewal_stages: ['negotiation', 'verbal_commit', 'contract_sent']   # D1, RevOps definition
+models:
+  tessera_metrics:
+    intermediate:
+      +materialized: view
+    marts:
+      +materialized: table
+seeds:
+  tessera_metrics:
+    certified_metric_values:
+      +column_types:
+        period_end: date
+        definition_version: varchar
+        value: number(10, 6)
+        certified_at: date

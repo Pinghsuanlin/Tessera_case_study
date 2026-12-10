@@ -1,0 +1,147 @@
+version: 2
+
+sources:
+  - name: analytics
+    tables:
+      - name: mrr_monthly
+        description: >
+          Legacy nightly job (owner left). One row per customer, month_end, motion. USD.
+          WARNING: the current month is PARTIAL and refreshed nightly; closed months are rebuilt
+          every night and can change. Do not query directly for board metrics: use nrr_quarterly.
+        loaded_at_field: month_end
+        data_tests:
+          - dbt_utils.unique_combination_of_columns:          # grain; Finance's join relies on it
+              combination_of_columns: [customer_id, month_end, motion]
+          - dbt_utils.expression_is_true:                     # no future months beyond the current one
+              expression: "month_end <= last_day(current_date)"
+        columns:
+          - name: customer_id
+            data_tests: [not_null]
+          - name: month_end
+            data_tests:
+              - not_null
+              - dbt_utils.expression_is_true:
+                  expression: "= last_day(month_end)"
+          - name: motion
+            data_tests:
+              - not_null
+              - accepted_values: {values: ['self_service', 'enterprise']}
+          - name: mrr_usd
+            data_tests:
+              - not_null
+              - dbt_utils.accepted_range: {min_value: 0}
+
+  - name: crm
+    description: CRM tables. Assumed to keep opportunity history with valid_from / valid_to (confirm with RevOps).
+    tables:
+      - name: opportunity_history
+        description: One row per opportunity version. Used to flag renewals still in negotiation (decision D1).
+
+models:
+  - name: fct_nrr_customer
+    description: >
+      One row per quarter-end x customer in that quarter's starting cohort, with its movement type
+      and flags. The nrr semantic model reads this table. Definition: section 2 of Tessera_NRR_submission.pdf.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns: [period_end, customer_id]
+    columns:
+      - name: base_mrr_usd
+        data_tests:
+          - dbt_utils.accepted_range: {min_value: 0, inclusive: false}   # cohort = paying at the base date
+      - name: movement_type
+        description: "expansion | contraction | flat | churn. Reactivations never enter the cohort."
+        data_tests:
+          - not_null
+          - accepted_values: {values: [expansion, contraction, flat, churn]}
+      - name: has_motion_change
+        description: "Paid through a different motion (self-service / enterprise) at the end than at the base date."
+        data_tests: [not_null]
+      - name: is_renewal_pending
+        description: "Contract expired but a renewal is still in negotiation (RevOps' rule). Counted per decision D1."
+        data_tests: [not_null]
+      - name: is_free_only
+        description: "Still has a row at the end, but only on the free plan ($0). Logo kept, revenue lost."
+        data_tests: [not_null]
+
+  - name: nrr_quarterly
+    description: "Certified NRR at closed quarter-ends, with bridge and disclosures. Owner: CFO. Steward: Analytics Engineering."
+    meta: {owner: CFO, certified: true}
+    data_tests:
+      - dbt_utils.expression_is_true:            # the bridge must reconcile to the cent
+          expression: "abs(base_mrr_usd + expansion_mrr_usd - contraction_mrr_usd - churned_mrr_usd - retained_mrr_usd) < 0.01"
+      - dbt_utils.expression_is_true:
+          expression: "grr <= nrr"
+    columns:
+      - name: nrr
+        data_tests:
+          - dbt_utils.accepted_range: {min_value: 0.7, max_value: 1.4, config: {severity: warn}}
+
+unit_tests:
+  - name: nrr_treats_each_sample_customer_as_defined
+    description: "The 7 case customers (page 2 of the submission). If this breaks, the definition changed: update the doc first."
+    model: fct_nrr_customer
+    given:
+      - input: ref('month_close_calendar')
+        rows:
+          - {month_end: 2025-09-30, closed_at: 2025-10-07}
+          - {month_end: 2026-09-30, closed_at: 2026-10-07}
+      - input: ref('snp_mrr_monthly')
+        rows:   # one version per row, valid since before both closes
+          - {customer_id: C-1, month_end: 2025-09-30, motion: self_service, mrr_usd: 300,   dbt_valid_from: 2025-01-01, dbt_valid_to: null}
+          - {customer_id: C-1, month_end: 2026-09-30, motion: self_service, mrr_usd: 500,   dbt_valid_from: 2025-01-01, dbt_valid_to: null}
+          - {customer_id: C-2, month_end: 2025-09-30, motion: self_service, mrr_usd: 200,   dbt_valid_from: 2025-01-01, dbt_valid_to: null}
+          - {customer_id: C-3, month_end: 2025-09-30, motion: self_service, mrr_usd: 400,   dbt_valid_from: 2025-01-01, dbt_valid_to: null}
+          - {customer_id: C-3, month_end: 2026-09-30, motion: enterprise,   mrr_usd: 2400,  dbt_valid_from: 2025-01-01, dbt_valid_to: null}
+          - {customer_id: C-4, month_end: 2025-09-30, motion: enterprise,   mrr_usd: 3000,  dbt_valid_from: 2025-01-01, dbt_valid_to: null}
+          - {customer_id: C-5, month_end: 2025-09-30, motion: enterprise,   mrr_usd: 10000, dbt_valid_from: 2025-01-01, dbt_valid_to: null}
+          - {customer_id: C-5, month_end: 2026-09-30, motion: enterprise,   mrr_usd: 12500, dbt_valid_from: 2025-01-01, dbt_valid_to: null}
+          - {customer_id: C-6, month_end: 2025-09-30, motion: self_service, mrr_usd: 150,   dbt_valid_from: 2025-01-01, dbt_valid_to: null}
+          - {customer_id: C-6, month_end: 2026-09-30, motion: self_service, mrr_usd: 0,     dbt_valid_from: 2025-01-01, dbt_valid_to: null}
+          - {customer_id: C-7, month_end: 2026-09-30, motion: self_service, mrr_usd: 250,   dbt_valid_from: 2025-01-01, dbt_valid_to: null}
+      - input: ref('int_enterprise_renewals_open')
+        rows:
+          - {customer_id: C-4, as_of_date: 2026-09-30}
+    expect:
+      rows:   # C-7 absent = reactivation, not in the cohort
+        - {customer_id: C-1, movement_type: expansion, has_motion_change: false, is_renewal_pending: false, is_free_only: false, nrr_end_mrr_usd: 500}
+        - {customer_id: C-2, movement_type: churn,     has_motion_change: false, is_renewal_pending: false, is_free_only: false, nrr_end_mrr_usd: 0}
+        - {customer_id: C-3, movement_type: expansion, has_motion_change: true,  is_renewal_pending: false, is_free_only: false, nrr_end_mrr_usd: 2400}
+        - {customer_id: C-4, movement_type: churn,     has_motion_change: false, is_renewal_pending: true,  is_free_only: false, nrr_end_mrr_usd: 0}
+        - {customer_id: C-5, movement_type: expansion, has_motion_change: false, is_renewal_pending: false, is_free_only: false, nrr_end_mrr_usd: 12500}
+        - {customer_id: C-6, movement_type: churn,     has_motion_change: false, is_renewal_pending: false, is_free_only: true,  nrr_end_mrr_usd: 0}
+
+semantic_models:
+  - name: nrr_cohort
+    description: "Semantic model the assistant queries for NRR. Never mrr_monthly."
+    model: ref('fct_nrr_customer')
+    defaults: {agg_time_dimension: period_end}
+    entities:
+      - {name: nrr_cohort_row, type: primary, expr: "period_end || '|' || customer_id"}
+      - {name: customer, type: foreign, expr: customer_id}
+    dimensions:
+      - {name: period_end, type: time, type_params: {time_granularity: day}}
+      - {name: movement_type, type: categorical}
+      - {name: has_motion_change, type: categorical}
+      - {name: is_renewal_pending, type: categorical}
+      - {name: is_free_only, type: categorical}
+    measures:
+      - {name: base_mrr_usd, agg: sum}
+      - {name: nrr_end_mrr_usd, agg: sum}
+
+metrics:
+  - name: base_mrr_usd
+    label: Cohort MRR at the base date
+    type: simple
+    type_params: {measure: base_mrr_usd}
+  - name: nrr_end_mrr_usd
+    label: Cohort MRR at the period end (after decision D1)
+    type: simple
+    type_params: {measure: nrr_end_mrr_usd}
+  - name: nrr
+    label: Net revenue retention (certified)
+    description: "Trailing-12-month NRR at a closed quarter-end. Definition: section 2 of Tessera_NRR_submission.pdf (v1.0). Must equal nrr_quarterly.nrr (test)."
+    type: ratio
+    type_params: {numerator: nrr_end_mrr_usd, denominator: base_mrr_usd}
+    config:
+      meta: {owner: CFO, steward: analytics_engineering, definition_version: '1.0', valid_periods: closed_quarter_ends_only}
